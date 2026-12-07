@@ -32,6 +32,7 @@ import com.panl.installer.ui.theme.InstallerTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -178,6 +179,9 @@ class InstallActivity : SeamlessActivity() {
 
 
         controller = InstallController(this, handOffToLive = handOffStyle)
+        // 全屏样式下，双模块选择窗打开期间把窗口临时改成「透明 + 背景模糊」，
+        // 让选择窗背后能看见上一个界面（和浮窗样式一致），而不是一片纯色。
+        if (!sheet) observeHybridSeeThrough()
         setContent {
             // 这个页面有半透明遮罩，挖孔避让要按「遮罩铺满、内容让开」分开做，
             // 不能交给主题统一加 padding（否则那条缝没压暗，会出现色差带）
@@ -272,6 +276,49 @@ class InstallActivity : SeamlessActivity() {
             val lp = window.attributes
             lp.setBlurBehindRadius(Settings.get(this).sheetBlurPx)
             window.attributes = lp
+        }
+    }
+
+    // ── 全屏样式 + 双模块选择窗：临时透视 ──────────────────────────────────
+    /** 主题给的窗口底色（全屏样式必须不透明），退出透视时原样还回去。 */
+    private var opaqueBackground: android.graphics.drawable.Drawable? = null
+    private var seeThroughOn = false
+
+    /**
+     * 跟着 [InstallController.awaitingHybridChoice] 开关窗口透视。
+     *
+     * 全屏主题在 `setTheme` 阶段就定成不透明了（translucent 是窗口属性，中途改主题来不及），
+     * 但窗口底色本身可以运行时换：换成透明 drawable + TRANSLUCENT 格式后，
+     * 合成器就会把后面的界面透出来，再叠一层系统背景模糊，观感和浮窗样式一致。
+     * 选择结束（装应用 / 取消）立刻把不透明底色还回去，否则安装页会变成透明的。
+     */
+    private fun observeHybridSeeThrough() {
+        opaqueBackground = window.decorView.background
+        lifecycleScope.launch {
+            androidx.compose.runtime.snapshotFlow { controller.awaitingHybridChoice }
+                .collect { active -> applySeeThrough(active) }
+        }
+    }
+
+    private fun applySeeThrough(active: Boolean) {
+        if (active == seeThroughOn) return
+        seeThroughOn = active
+        runCatching {
+            if (active) {
+                window.setBackgroundDrawable(
+                    android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
+                )
+                val lp = window.attributes
+                lp.format = android.graphics.PixelFormat.TRANSLUCENT
+                window.attributes = lp
+                applyBlurBehind()
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                val lp = window.attributes
+                lp.format = android.graphics.PixelFormat.OPAQUE
+                window.attributes = lp
+                window.setBackgroundDrawable(opaqueBackground)
+            }
         }
     }
 

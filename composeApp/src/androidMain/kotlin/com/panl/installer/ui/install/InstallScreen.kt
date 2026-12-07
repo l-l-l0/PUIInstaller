@@ -105,6 +105,14 @@ fun InstallScreen(controller: InstallController, onClose: () -> Unit) {
     SplitPickerHost(controller)
     // 「APK 即模块」的安装方式选择
     HybridInstallHost(controller)
+    // 双模块包只弹选择窗：选择期间整页不画内容（和 [InstallSheet] 同一套早退），
+    // 免得选择窗盖在一张安装确认页上面变成两层窗口。
+    // 全屏窗口本身不透明，什么都不画的话选择窗背后就是主题窗口底色（浅色主题下纯白），
+    // 所以这里铺一层主题背景色：选择窗背后是深色 / 主题色，而不是一片白。
+    if (controller.awaitingHybridChoice) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+        return
+    }
     val state = controller.state
     // 错误页的「重新选择文件」：换一个文件重新读
     val reselect = androidx.activity.compose.rememberLauncherForActivityResult(

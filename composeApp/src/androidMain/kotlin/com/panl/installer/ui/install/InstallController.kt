@@ -393,6 +393,9 @@ class InstallController(
     /** 复制到缓存目录再解析：content:// 只能顺序读一次，后面写会话还要再读。 */
     private fun load(uri: Uri) {
         activity.lifecycleScope.launch {
+            // 换一个文件重新读：上一轮没选完 / 已取消的双模块选择状态先清掉
+            hybridPickerOpen = false
+            hybridDismissed = false
             state = InstallUiState.Preparing(null)
             val result = withContext(Dispatchers.IO) { stage(uri) }
             if (result !is ApkStaging.StageResult.Ok) {
@@ -1319,6 +1322,26 @@ class InstallController(
         private set
 
     /**
+     * 选择窗已经取消、页面正在退场。
+     *
+     * `finish()` 到窗口真正消失之间还有几帧，这几帧里如果把安装确认页放出来，
+     * 用户就会看到「选择窗没了、安装页闪一下」—— 所以退场期间继续压着确认页。
+     */
+    var hybridDismissed by mutableStateOf(false)
+        private set
+
+    /**
+     * 正停在「双模块安装方式选择」上（或者刚取消、页面还没退完）。
+     *
+     * 双模块包只弹这一个窗：这段时间浮窗 / 全屏的安装确认页都不渲染
+     * （[InstallSheet] / [InstallScreen] 用它早退），选完才把确认页放出来。
+     * 状态已经不是「带内嵌模块的 Ready」时不算 —— 那种情况下选择窗本身也不会画。
+     */
+    val awaitingHybridChoice: Boolean
+        get() = (hybridPickerOpen || hybridDismissed) &&
+            (state as? InstallUiState.Ready)?.embeddedModule != null
+
+    /**
      * 需要音量键选择的模块，刷写期间起的「按键守护」进程。
      *
      * 它只做一件事：每 0.5 秒发一次 `CLOSE_SYSTEM_DIALOGS`，
@@ -1341,6 +1364,24 @@ class InstallController(
 
     fun closeHybridPicker() {
         hybridPickerOpen = false
+        hybridDismissed = false
+    }
+
+    /**
+     * 取消「双模块」选择。
+     *
+     * 双模块包现在**只**弹这一个选择窗（底下不再垫着安装确认页），
+     * 所以「取消 / 点外面 / 返回」的意思就是「这次不装了」，直接把页面收掉。
+     *
+     * 关键：只关选择窗、**不**放开安装确认页（[hybridDismissed] 保持压住），
+     * 否则 `finish()` 生效前的那几帧会把安装页画出来闪一下。
+     */
+    fun cancelHybridPicker() {
+        if (!hybridPickerOpen) return
+        hybridPickerOpen = false
+        hybridDismissed = true
+        InstallerLog.record(activity, "OPEN", "双模块安装方式选择被取消，退出安装页")
+        activity.finish()
     }
 
     /** 选「作为 Zygisk 模块」：不装应用本体，直接进模块确认页交给 root 刷。 */
@@ -1348,6 +1389,7 @@ class InstallController(
         val st = state as? InstallUiState.Ready ?: return
         val module = st.embeddedModule ?: return
         hybridPickerOpen = false
+        hybridDismissed = false
         activity.lifecycleScope.launch {
             val mode = withContext(Dispatchers.IO) {
                 com.panl.installer.core.ModuleInstaller.detect()

@@ -109,6 +109,10 @@ fun InstallSheet(controller: InstallController, onClose: () -> Unit) {
     SplitPickerHost(controller)
     // 「APK 即模块」的安装方式选择
     HybridInstallHost(controller)
+    // 双模块包只弹选择窗：选择期间底下这张安装确认卡不画，
+    // 否则用户会看到「确认页 + 选择窗」两层叠在一起（选择窗盖在确认页上）。
+    // 选「装应用」后 hybridPickerOpen 变 false，这里才把确认页放出来。
+    if (controller.awaitingHybridChoice) return
     val context = LocalContext.current
     // 错误页的「重新选择文件」：换一个文件重新读
     val reselect = androidx.activity.compose.rememberLauncherForActivityResult(

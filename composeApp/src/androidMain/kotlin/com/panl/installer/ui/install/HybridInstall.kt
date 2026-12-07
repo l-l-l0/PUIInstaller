@@ -41,6 +41,10 @@ import com.panl.pui.PuiIconView
  * 这类包（TCQT、WeKit 之类）根目录同时带着 `module.prop` + `zygisk/<abi>.so`，
  * 既可以当普通应用装（走 LSPosed 插件那条路），也可以不装本体、直接把同一个文件
  * 交给 root 管理器当模块刷。用户装之前必须能选，不然只会默认装成应用。
+ *
+ * 双模块包**只**弹这一个窗：选择期间浮窗 / 全屏的安装确认页不渲染
+ * （见 [InstallSheet] / [InstallScreen] 里的 `hybridPickerOpen` 早退），
+ * 选完「装应用」才把确认页放出来，选「当模块刷」直接进刷入页，取消就是退出。
  */
 @Composable
 fun HybridInstallHost(controller: InstallController) {
@@ -51,7 +55,7 @@ fun HybridInstallHost(controller: InstallController) {
     val scheme = MaterialTheme.colorScheme
 
     Dialog(
-        onDismissRequest = { controller.closeHybridPicker() },
+        onDismissRequest = { controller.cancelHybridPicker() },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
@@ -100,6 +104,7 @@ fun HybridInstallHost(controller: InstallController) {
                     hint = tr("以LSPosed插件形式安装", "Install as an LSPosed plugin"),
                     icon = PuiIcon.Grid,
                     onClick = {
+                        // 选「装应用」：选择窗收起，底下那张安装确认页这才放出来
                         controller.closeHybridPicker()
                     }
                 )
@@ -119,7 +124,7 @@ fun HybridInstallHost(controller: InstallController) {
                 ) {
                     PuiButton(
                         text = tr("取消", "Cancel"),
-                        onClick = { controller.closeHybridPicker() },
+                        onClick = { controller.cancelHybridPicker() },
                         modifier = Modifier.widthIn(min = 132.dp),
                         style = PuiButtonStyle.Ghost
                     )

@@ -79,6 +79,7 @@ import com.panl.pui.PuiDialog
 import com.panl.pui.PuiIcon
 import com.panl.pui.PuiIconView
 import com.panl.pui.PuiPageTitle
+import com.panl.installer.ui.components.puiCardBackdropBlur
 import com.panl.pui.puiEdgeHaptic
 import com.panl.pui.rememberNavigationBarHeight
 import kotlinx.coroutines.launch
@@ -185,7 +186,12 @@ fun HistoryScreen(topPad: Dp) {
             LazyColumn(
                 Modifier
                     .fillMaxSize()
-                    .puiEdgeHaptic(),
+                    .puiCardBackdropBlur(
+                    showDeleteDialog,
+                    (com.panl.installer.core.Settings.get(context).cardBlurPx /
+                        androidx.compose.ui.platform.LocalDensity.current.density).dp
+                )
+                .puiEdgeHaptic(),
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     end = 16.dp,

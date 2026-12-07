@@ -40,6 +40,7 @@ import com.panl.installer.core.Settings
 import com.panl.installer.i18n.tr
 import com.panl.installer.ui.theme.InstallerTheme
 import com.panl.pui.LocalWallpaperAccent
+import com.panl.installer.ui.components.puiCardBackdropBlur
 import com.panl.pui.PuiDialog
 import com.panl.pui.PuiDivider
 import com.panl.pui.PuiGroup
@@ -94,6 +95,11 @@ private fun InstallSettingsScreen() {
         LazyColumn(
             Modifier
                 .fillMaxSize()
+                // 两个说明弹窗打开时把页面糊掉（之前只有压暗层，背后文字还是清清楚楚）
+                .puiCardBackdropBlur(
+                    showDeleteNotice || showAutoUninstallWarning,
+                    (settings.cardBlurPx / density).dp
+                )
                 .puiEdgeHaptic()
                 .then(
                     if (settings.blurEnabled) {
@@ -117,7 +123,7 @@ private fun InstallSettingsScreen() {
                     PuiSwitchRow(
                         icon = PuiIcon.Trash,
                         title = tr("安装后删除安装包", "Delete APK after install"),
-                        subtitle = tr("安装成功后删除源 APK 文件", "Remove the source APK once installed"),
+                        subtitle = "",
                         checked = settings.deleteApkAfterInstall,
                         onChange = {
                             settings.deleteApkAfterInstall = it
@@ -148,9 +154,20 @@ private fun InstallSettingsScreen() {
                         icon = null,
                         iconPainter = painterResource(R.drawable.ic_check),
                         title = tr("安装前校验", "Verify before install"),
-                        subtitle = tr("检查 zip 结构与 AndroidManifest", "Check the zip structure and AndroidManifest"),
+                        subtitle = "",
                         checked = settings.verifyBeforeInstall,
                         onChange = { settings.verifyBeforeInstall = it },
+                        showDivider = true
+                    )
+                    // 模块包里带的 APK（LSPosed 的管理器那种）：总开关在这里，
+                    // 单个模块的确认页上还有一次「这次要不要装」的勾选
+                    PuiSwitchRow(
+                        icon = null,
+                        iconPainter = painterResource(R.drawable.ic_3d_cube_scan),
+                        title = tr("模块内 APK 一并安装", "Install APKs inside modules"),
+                        subtitle = "",
+                        checked = settings.installModuleApks,
+                        onChange = { settings.installModuleApks = it },
                         showDivider = false
                     )
                 }
@@ -162,10 +179,7 @@ private fun InstallSettingsScreen() {
                     PuiSwitchRow(
                         icon = PuiIcon.Trash,
                         title = tr("自动卸载", "Uninstall without asking"),
-                        subtitle = tr(
-                            "点「卸载」直接卸载，不再二次确认（应用数据一并删除）",
-                            "Uninstall right away without a second confirmation (app data is deleted)"
-                        ),
+                        subtitle = "",
                         checked = settings.autoUninstall,
                         onChange = {
                             // 危险开关：打开前先说明一次，确认了才真的开

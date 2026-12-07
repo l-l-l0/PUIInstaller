@@ -27,6 +27,16 @@ object CorePatchPrefs {
     private var appContext: android.content.Context? = null
 
     /**
+     * 本地镜像：LSPosed 的 remote prefs 在**模块 APK 更新时会被清空**
+     * （每次装新版安装器都会触发模块重载），模块重新读取就是一片默认 false，
+     * 表现就是「每次更新后核心破解开关全关」。
+     *
+     * 所以应用侧自己留一份，连上服务后先把它补写回去，再让模块重新发布状态。
+     */
+    private var mirror: SharedPreferences? = null
+    private const val MIRROR_NAME = "corepatch_conf"
+
+    /**
      * 模块发布到 Settings.Global 的真实状态；应用侧读远程 prefs 是读不到别人写的值的。
      * 用 Compose 状态存，刷新后界面能跟着重组。
      */
@@ -45,7 +55,31 @@ object CorePatchPrefs {
             appContext = context.applicationContext
             scope = xposedService.scope.toList()
             connected = true
+            mirror = context.applicationContext
+                .getSharedPreferences(MIRROR_NAME, android.content.Context.MODE_PRIVATE)
+            restoreMirrorIntoRemote()
             refreshState()
+        }
+    }
+
+    /**
+     * 把本地镜像补写回 remote prefs。
+     *
+     * 只在「remote 和镜像不一致」时才写，避免每次进页面都无谓地触发模块重组；
+     * 补写成功后模块的 SharedPreferences 监听会自己 publishStateToGlobal()，
+     * 界面读到的状态随之恢复。
+     */
+    private fun restoreMirrorIntoRemote() {
+        val p = prefs() ?: return
+        val m = mirror ?: return
+        val booleans = m.all.filterValues { it is Boolean }
+        if (booleans.isEmpty()) return
+        val restorable = booleans.filter { (k, v) -> p.getBoolean(k, false) != v }
+        if (restorable.isEmpty()) return
+        runCatching {
+            val e = p.edit()
+            restorable.forEach { (k, v) -> e.putBoolean(k, v as Boolean) }
+            e.apply()
         }
     }
 
@@ -81,12 +115,16 @@ object CorePatchPrefs {
 
     fun get(key: String): Boolean {
         overrides[key]?.let { return it }
+        // 本地镜像是「用户上次的选择」，比模块发布出来的 Global 快照可信：
+        // 更新后模块手里是空的，Global 会是一片 false，而用户其实没关过。
+        mirror?.let { if (it.contains(key)) return it.getBoolean(key, false) }
         state[key]?.let { return it }
         return runCatching { prefs()?.getBoolean(key, false) ?: false }.getOrDefault(false)
     }
 
     fun set(key: String, value: Boolean) {
         overrides[key] = value
+        mirror?.edit()?.putBoolean(key, value)?.apply()
         prefs()?.edit()?.putBoolean(key, value)?.apply()
     }
 }

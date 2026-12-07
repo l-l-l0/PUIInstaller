@@ -1299,6 +1299,78 @@ internal fun ModuleSheet(
                             color = scheme.error
                         )
                     }
+                    // 模块包里自带的 APK（LSPosed 这类会把管理器打进来）：先问一句要不要一起装
+                    if (st.module.apks.isNotEmpty() && st.output == null &&
+                        com.panl.installer.core.Settings.get(androidx.compose.ui.platform.LocalContext.current).installModuleApks
+                    ) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            tr(
+                                "模块内含 ${st.module.apks.size} 个 APK",
+                                "Contains ${st.module.apks.size} APK(s)"
+                            ),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onSurface
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        st.module.apks.take(3).forEach { path ->
+                            Text(
+                                java.io.File(path).name,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (st.module.apks.size > 3) {
+                            Text(
+                                tr("…共 ${st.module.apks.size} 个", "… ${st.module.apks.size} in total"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant
+                            )
+                        }
+                        if (!st.module.apksExtractable) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                tr(
+                                    "这些 APK 用了 zstd 压缩，安装器解不出来；刷完请用 root 管理器安装",
+                                    "These APKs are zstd-compressed and can't be unpacked here — install them from your root manager"
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.error
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                tr("刷入后一并安装", "Install them after flashing"),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = scheme.onSurface
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.weight(1f))
+                            com.panl.pui.PuiSwitch(
+                                checked = st.installApks && st.module.apksExtractable,
+                                onChange = { controller.setInstallEmbeddedApks(it) },
+                                enabled = st.module.apksExtractable,
+                                modifier = Modifier.height(26.dp)
+                            )
+                        }
+                    }
+                    // 装上之后的汇总
+                    st.apkSummary?.let { summary ->
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (summary.contains("失败") || summary.contains("failed")) scheme.error else scheme.primary
+                        )
+                    }
+
                     if (noRoot) {
                         Spacer(Modifier.height(8.dp))
                         Text(

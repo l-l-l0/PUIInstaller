@@ -45,6 +45,13 @@ data class ApkInfo(
     val permissions: List<String>,
     val signers: List<SignerInfo>,
     val installed: InstalledApp?,
+    /**
+     * 这是一个分片（split）而不是完整安装包：manifest 里没有 <application>，
+     * 单独装不上，必须和主包一起。小布助手的插件包（Qigsaw）就是一堆这种。
+     */
+    val isSplit: Boolean = false,
+    /** 分片名（manifest 的 split=），拿不到就用文件名推。 */
+    val splitName: String? = null,
     val isDebuggable: Boolean,
     val isSystemApp: Boolean,
     val installLocation: Int,
@@ -118,9 +125,68 @@ object ApkInspector {
         // 这里去掉签名标志再试一次：能解析就说明包本身没问题，只是没签名。
         val pi: PackageInfo = archiveInfo(flags)
             ?: archiveInfo(PackageManager.GET_PERMISSIONS or PackageManager.GET_META_DATA)
+            // 分片（split）在带签名标志时 PMS 解析会失败；0 标志只做轻量解析，
+            // 能拿到 packageName / splitNames，用来在列表里显示「宿主 · 分片」
+            ?: archiveInfo(0)
+            // PMS 连轻量解析都拒（ColorOS 17 对分片就是这样）：自己读 manifest。
+            // 分片的 manifest 只有 <manifest split="...">，没有 <application>，
+            // 所以下面会走 isSplit 分支，返回「宿主 · 分片」的信息而不是「不是有效的安装包」。
+            ?: AxmlManifest.read(file)?.let { m ->
+                val host = readInstalled(context, m.packageName)
+                return ApkInfo(
+                    file = file,
+                    packageName = m.packageName,
+                    label = listOfNotNull(host?.label ?: m.packageName, m.split).joinToString(" · "),
+                    versionName = m.versionName ?: "—",
+                    versionCode = m.versionCode ?: 0L,
+                    minSdk = 0,
+                    targetSdk = 0,
+                    sizeBytes = file.length(),
+                    icon = host?.let {
+                        runCatching { pm.getApplicationIcon(m.packageName) }.getOrNull()?.toBitmapSafe()
+                    },
+                    permissions = emptyList(),
+                    signers = emptyList(),
+                    installed = host,
+                    isDebuggable = false,
+                    isSystemApp = false,
+                    installLocation = 0,
+                    isSplit = m.isSplit,
+                    splitName = m.split
+                )
+            }
             ?: return null
 
-        val ai = pi.applicationInfo ?: return null
+        // 分片（split）的 manifest 里没有 <application>，applicationInfo 一定是 null。
+        // 以前这里直接 return null，界面上就变成「不是有效的安装包」。
+        val ai = pi.applicationInfo ?: run {
+            val pkg = pi.packageName ?: return null
+            val split = pi.splitNames?.firstOrNull()
+                ?: file.name.removeSuffix(".apk").substringAfterLast('_')
+            // 宿主应用装了的话借它的名字和图标，列表里才看得懂
+            val host = readInstalled(context, pkg)
+            return ApkInfo(
+                file = file,
+                packageName = pkg,
+                label = listOfNotNull(host?.label ?: pkg, split).joinToString(" · "),
+                versionName = pi.versionName ?: "—",
+                versionCode = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong(),
+                minSdk = 0,
+                targetSdk = 0,
+                sizeBytes = file.length(),
+                icon = host?.let { runCatching { pm.getApplicationIcon(pkg) }.getOrNull()?.toBitmapSafe() },
+                permissions = emptyList(),
+                signers = readSigners(pi),
+                installed = host,
+                isDebuggable = false,
+                isSystemApp = false,
+                installLocation = 0,
+                isSplit = true,
+                splitName = split,
+                supports16K = false,
+                abis = emptyList()
+            )
+        }
         // getApplicationIcon 要靠这两个字段去找 APK 里的资源
         ai.sourceDir = file.absolutePath
         ai.publicSourceDir = file.absolutePath
@@ -180,6 +246,8 @@ object ApkInspector {
             }
         }.getOrNull() ?: return null
 
+        // 分片（split）的 manifest 里没有 <application>，applicationInfo 一定是 null。
+        // 以前这里直接 return null，界面上就变成「不是有效的安装包」。
         val ai = pi.applicationInfo ?: return null
         val label = runCatching { pm.getApplicationLabel(ai).toString() }.getOrDefault(packageName)
         val icon = runCatching { pm.getApplicationIcon(ai) }.getOrNull()?.toBitmapSafe()

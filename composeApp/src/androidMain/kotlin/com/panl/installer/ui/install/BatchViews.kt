@@ -113,12 +113,28 @@ fun BatchBody(
             }
 
             BatchPhase.Ready -> {
+                // 一个能装的都没有（典型：小布甩过来一堆 split 分片，没有主包）：
+                // 别让用户点了「全部安装」再看着 6 项全跳过
+                val installable = st.items.count {
+                    it.status == BatchStatus.Pending && it.kind != BatchKind.Unknown
+                }
+                if (installable == 0) {
+                    Text(
+                        tr(
+                            "这一批里没有可单独安装的包（分片需要和主包一起装）",
+                            "Nothing here can be installed on its own — splits need their base package"
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                    )
+                }
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     PuiButton(
-                        text = tr("取消", "Cancel"),
+                        text = if (installable == 0) tr("关闭", "Close") else tr("取消", "Cancel"),
                         onClick = onClose,
                         modifier = Modifier.weight(1f),
                         style = PuiButtonStyle.Ghost
@@ -126,6 +142,7 @@ fun BatchBody(
                     PuiButton(
                         text = tr("全部安装", "Install all"),
                         onClick = { controller.runBatch() },
+                        enabled = installable > 0,
                         modifier = Modifier.weight(1.4f)
                     )
                 }

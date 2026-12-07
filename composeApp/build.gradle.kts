@@ -42,17 +42,30 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        // 必须与系统安装器一致：这是替换 /system_ext/priv-app/PackageInstaller 的前提
-        applicationId = "com.android.packageinstaller"
+        // 必须与系统安装器一致：这是接管系统安装器的前提。
+        //
+        // 同一份代码出两个包名、互不影响：
+        //   默认                 → com.android.packageinstaller（AOSP / 大多数 ROM）
+        //   -PpuiVariant=google  → com.google.android.packageinstaller（Pixel / ColorOS 等
+        //                          带「Google 安装器」的 ROM，ColorOS 17 上路径是
+        //                          /my_product/non_overlay/priv-app/GooglePackageInstaller）
+        // 用属性而不是 product flavor：AGP 9 + KMP 下 flavor 会改变整个构建图，
+        // 而这里只差一个 applicationId，属性足够，且默认行为与以前完全一致。
+        applicationId = when (providers.gradleProperty("puiVariant").getOrElse("aosp").lowercase()) {
+            "google" -> "com.google.android.packageinstaller"
+            else -> "com.android.packageinstaller"
+        }
         minSdk = 34
         targetSdk = 37
-        // 高于系统自带 17.7.4 (17700004)，模块覆盖 / 覆盖安装时才能生效
+        // 高于系统自带（ColorOS 17 的 Google 安装器是 37，AOSP 17.7.4 是 17700004），
+        // 模块覆盖 / 覆盖安装时才能生效。
         // 版本规则：从 3.7.0 起，**每次改动 versionName 只加 patch（3.7.0 → 3.7.1 → …）**；
         // versionCode 每次迭代 **+10**（3.7.72 起：109000001 → 109000011 → …；更早是 +1000000），
-        // 且必须 ≥ 系统预装的 17700004，否则 PMS 会拒绝覆盖安装
+        // 且必须 ≥ 系统预装的版本，否则 PMS 会拒绝覆盖安装
         // （System app cannot be downgraded to older than its preloaded version）。
-        versionCode = 109001011
-        versionName = "3.8.73"
+        // 上游 3.8.83（109001111）之上 +1 patch / +10 code，保证能覆盖上游的包
+        versionCode = 109001121
+        versionName = "3.8.84"
     }
 
     compileOptions {

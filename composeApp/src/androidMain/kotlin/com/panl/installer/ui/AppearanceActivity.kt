@@ -289,27 +289,7 @@ private fun AppearanceScreen() {
                 }
             }
 
-            item {
-                Spacer(Modifier.height(18.dp))
-                // 新版 PUI 导航栏是「纯色栏体 + 果冻胶囊」，库里去掉了毛玻璃那套参数，
-                // 原来的模糊半径 / 背景不透明度两个滑杆已经没有作用，改成一行说明，
-                // 免得留两个拖了没反应的滑杆。
-                PuiGroup(title = tr("导航栏", "Navigation bar")) {
-                    PuiListRow(
-                        icon = PuiIcon.Glow,
-                        title = tr("新版纯色胶囊", "Solid capsule"),
-                        subtitle = tr(
-                            "选中项用一块超椭圆高亮，背景保持纯色（不再支持毛玻璃）",
-                            "The selected tab gets a squircle highlight; the bar itself stays solid"
-                        ),
-                        showDivider = false,
-                        showChevron = false,
-                        onClick = null
-                    )
-                }
-            }
-
-            item { Spacer(Modifier.height(18.dp)) }
+            // 「导航栏」那块说明行已按用户要求删除（新版导航栏本来就是固定样式，不必再占一块）
         }
 
         // 旧主题那一帧盖在上面，只保留圆形之外的部分；圆内直接露出新界面

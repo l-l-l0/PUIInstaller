@@ -22,6 +22,17 @@ object InnerApk {
 
     private const val TAG = "InnerApk"
 
+    /**
+     * 这个文件**本身**是不是一个 APK（根目录有 AndroidManifest.xml）。
+     *
+     * 必须看内容而不是后缀：小布助手的更新包名字是一串哈希、没有 .apk 后缀，
+     * 但它就是一个完整的 119MB APK；里面 assets 的 plugin 目录下还塞着自己的
+     * Qigsaw 插件。以前按「压缩包里有 6 个可装项」处理，等于把主包扔了只装插件。
+     */
+    fun isApk(file: File): Boolean = runCatching {
+        java.util.zip.ZipFile(file).use { zf -> zf.getEntry("AndroidManifest.xml") != null }
+    }.getOrDefault(false)
+
     /** 这些后缀都当成「可以装的东西」，可能是 apk，也可能是拆分包。 */
     private val CANDIDATE = listOf(".apk", ".apks", ".xapk", ".apkm")
 

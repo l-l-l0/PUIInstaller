@@ -115,6 +115,64 @@ internal object ZipLite {
         }
     }.getOrNull()
 
+    /**
+     * 把条目抽到 [dest]（store / deflate 才行；zstd 返回 false）。
+     * 分块拷，避免把几十 MB 的 APK 一次性读进内存。
+     */
+    fun extract(file: File, entry: Entry, dest: File): Boolean = runCatching {
+        if (!entry.readable) return false
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(entry.localHeaderOffset)
+            val head = ByteArray(30)
+            raf.readFully(head)
+            if (u32(head, 0) != LOC_SIG) return false
+            val nameLen = u16(head, 26)
+            val extraLen = u16(head, 28)
+            raf.seek(entry.localHeaderOffset + 30 + nameLen + extraLen)
+
+            dest.parentFile?.mkdirs()
+            if (entry.method == 0) {
+                // 直接顺序拷
+                var left = entry.compressedSize
+                val buf = ByteArray(64 * 1024)
+                dest.outputStream().buffered().use { out ->
+                    while (left > 0) {
+                        val n = raf.read(buf, 0, minOf(left, buf.size.toLong()).toInt())
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        left -= n
+                    }
+                }
+            } else {
+                val inflater = Inflater(true)
+                val buf = ByteArray(64 * 1024)
+                val out = dest.outputStream().buffered()
+                try {
+                    var left = entry.compressedSize
+                    var done = false
+                    while (left > 0) {
+                        val n = raf.read(buf, 0, minOf(left, buf.size.toLong()).toInt())
+                        if (n <= 0) break
+                        inflater.setInput(buf, 0, n)
+                        left -= n
+                        val chunk = ByteArray(64 * 1024)
+                        while (!inflater.needsInput() && !inflater.finished()) {
+                            val m = inflater.inflate(chunk)
+                            if (m == 0) break
+                            out.write(chunk, 0, m)
+                            if (inflater.finished()) { done = true; break }
+                        }
+                        if (done) break
+                    }
+                } finally {
+                    runCatching { inflater.end() }
+                    out.close()
+                }
+            }
+        }
+        dest.length() > 0
+    }.getOrDefault(false)
+
     private fun u16(b: ByteArray, i: Int): Int =
         (b[i].toInt() and 0xFF) or ((b[i + 1].toInt() and 0xFF) shl 8)
 

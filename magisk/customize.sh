@@ -1,4 +1,41 @@
-packages="com.android.packageinstaller"
+#!/system/bin/sh
+# ─────────────────────────────────────────────────────────────────────────
+# PUI 安装器 · 模块安装脚本
+#
+# 同一个 APK 有两个包名版本，谁在设备上就接管谁：
+#   com.android.packageinstaller          AOSP / 大多数 ROM 的系统安装器
+#   com.google.android.packageinstaller   Pixel / ColorOS 等带「Google 安装器」的 ROM
+#   （ColorOS 17 那份 Google 安装器其实是从 AOSP 改包名来的，组件名还叫
+#     com.android.packageinstaller.*，路径在 /my_product/non_overlay/priv-app 下）
+#
+# 接管方式 = **把 APK 挂到原安装器的位置**（不走 pm install，也不等 PMS 自己扫）：
+#   1. 标准分区（/system、/system_ext、/product、/vendor…）：
+#      APK 放进模块的 system 树，交给 magic mount / metamodule；
+#   2. 模块树覆盖不到的分区（ColorOS 的 /my_product）：
+#      把 APK 拷到 /data/adb/pui_installer/，开机 post-fs-data 时 mount --bind 到原路径。
+#   两种方式都会在本次安装里**立刻 bind 一次**，并把 PMS 的解析缓存清掉，
+#   这样临时 root / late-load 模式下只要软重启一次（ksud soft-reboot）就生效，
+#   不需要硬重启。
+#
+# install.conf 里每行：
+#   <包名>|<APK 文件名>|<系统 APK 绝对路径>|<mount|bind>
+# post-fs-data.sh / service.sh / action.sh / uninstall.sh 都靠它工作。
+# ─────────────────────────────────────────────────────────────────────────
+
+PKG_AOSP="com.android.packageinstaller"
+PKG_GOOGLE="com.google.android.packageinstaller"
+STORE="/data/adb/pui_installer"
+CONF="$MODPATH/install.conf"
+
+found_any=0
+
+# APK 文件在模块 zip 里的名字（build-module.py 里对应写入）
+apk_for() {
+    case "$1" in
+        "$PKG_GOOGLE") echo "GooglePackageInstaller.apk" ;;
+        *)             echo "PackageInstaller.apk" ;;
+    esac
+}
 
 # ---- 基础检查 ----
 check_support() {
@@ -18,8 +55,9 @@ check_support() {
 # ---- 找到系统分区里那份安装器 ----
 # 有更新时 `pm path` 只给 /data/app/... 那条，所以先按 pm 查、查不到再扫常见目录
 resolve_target() {
+    rpkg="$1"
     sys_apk=""
-    for p in $(pm path com.android.packageinstaller 2>/dev/null | sed 's/^package://'); do
+    for p in $(pm path "$rpkg" 2>/dev/null | sed 's/^package://'); do
         case "$p" in
             /data/*) continue ;;
             *.apk) sys_apk=$p; break ;;
@@ -27,14 +65,28 @@ resolve_target() {
     done
 
     if [ -z "$sys_apk" ]; then
-        for d in /system_ext/priv-app/PackageInstaller \
-                 /system/priv-app/PackageInstaller \
-                 /system/system_ext/priv-app/PackageInstaller \
-                 /product/priv-app/PackageInstaller \
-                 /system/product/priv-app/PackageInstaller \
-                 /vendor/priv-app/PackageInstaller \
-                 /system_ext/priv-app/OppoPackageInstaller \
-                 /system/priv-app/OppoPackageInstaller; do
+        case "$rpkg" in
+            "$PKG_GOOGLE")
+                dirs="/my_product/non_overlay/priv-app/GooglePackageInstaller
+/my_product/priv-app/GooglePackageInstaller
+/product/priv-app/GooglePackageInstaller
+/system/product/priv-app/GooglePackageInstaller
+/system_ext/priv-app/GooglePackageInstaller
+/system/priv-app/GooglePackageInstaller
+/odm/priv-app/GooglePackageInstaller"
+                ;;
+            *)
+                dirs="/system_ext/priv-app/PackageInstaller
+/system/priv-app/PackageInstaller
+/system/system_ext/priv-app/PackageInstaller
+/product/priv-app/PackageInstaller
+/system/product/priv-app/PackageInstaller
+/vendor/priv-app/PackageInstaller
+/system_ext/priv-app/OppoPackageInstaller
+/system/priv-app/OppoPackageInstaller"
+                ;;
+        esac
+        for d in $dirs; do
             [ -d "$d" ] || continue
             f=$(ls "$d"/*.apk 2>/dev/null | head -n 1)
             if [ -n "$f" ]; then
@@ -44,16 +96,13 @@ resolve_target() {
         done
     fi
 
-    [ -n "$sys_apk" ] || abort "- Can't locate the system PackageInstaller"
-
-    target_dir=$(dirname "$sys_apk")
-    apk_name=$(basename "$sys_apk")
-    rel=$(to_rel "$target_dir")
-    ui_print "- System installer: $sys_apk"
-    ui_print "- Module target: /$rel/$apk_name"
+    [ -n "$sys_apk" ] || return 1
+    echo "$sys_apk"
 }
 
-# 绝对路径 → 模块内路径（统一用 system/ 前缀，/system 本身除外）
+# 绝对路径 → 模块内路径（统一用 system/ 前缀，/system 本身除外）。
+# /system/system_ext、/system/product 在 Android 上都是指向真实分区的软链，
+# 所以 system/system_ext/... 最终会落到 /system_ext/... 上。
 to_rel() {
     case "$1" in
         /system/*) echo "${1#/}" ;;
@@ -61,53 +110,144 @@ to_rel() {
     esac
 }
 
-# ColorOS 上同一个包名可能有两份：/system_ext/priv-app/PackageInstaller 和
-# /system_ext/priv-app/OppoPackageInstaller（Oppo 自己那份 17.0.x）。PMS 扫描时
-# 目录名靠前的先进，非目标那份会把我们的顶掉（3.7.41 实测踩过）。
-# 把非目标那一份整个目录盖成空目录 + REPLACE，确保只剩我们这一份。
-# 注意：目录"看起来是空的"也可能是上一个版本模块盖出来的，同样要盖，
-# 否则重启后它会带着系统原本的 APK 回来（踩过一次）。
+# 判断这个目标路径能不能靠模块树覆盖：/system 下有同名软链或目录就算能。
+# 不能的话（例如 /my_product）退化成 bind。
+resolve_mode() {
+    mt_target="$1"
+    mode=""
+    rel=""
+    case "$mt_target" in
+        /system/*)
+            mode="mount"
+            rel="${mt_target#/}"
+            ;;
+        *)
+            top="/$(echo "${mt_target#/}" | cut -d/ -f1)"
+            if [ -e "/system$top" ] || [ -L "/system$top" ]; then
+                mode="mount"
+                rel="system$mt_target"
+            else
+                mode="bind"
+            fi
+            ;;
+    esac
+}
+
+# PMS 会把系统 APK 的解析结果缓存在 /data/system/package_cache/<hash>/<APK 名>-<flags>-<hash>。
+# 这个缓存按「APK 路径」命中，不比较文件大小/时间 —— 覆盖了系统 APK 之后不清它，
+# 软重启后 PMS 还是拿旧解析（实测：版本号仍显示厂商的 37，组件也还是原厂的）。
+drop_parse_cache() {
+    dpc_target="$1"
+    dpc_name=$(basename "$dpc_target")
+    dpc_base="${dpc_name%.apk}"
+    rm -f /data/system/package_cache/*/"$dpc_base"-* 2>/dev/null
+}
+
+# 处理一个包名：找目标 → 放模块树 / 拷到 STORE → 写 install.conf
+install_one() {
+    ipkg="$1"
+    apk=$(apk_for "$ipkg")
+    src="$MODPATH/files/$apk"
+
+    if [ ! -f "$src" ]; then
+        ui_print "- ! $apk missing in module, skip $ipkg"
+        return 0
+    fi
+
+    target=$(resolve_target "$ipkg") || target=""
+    if [ -z "$target" ]; then
+        ui_print "- $ipkg is not installed, skip"
+        return 0
+    fi
+
+    target_dir=$(dirname "$target")
+    target_name=$(basename "$target")
+
+    resolve_mode "$target"
+
+    if [ "$mode" = "mount" ]; then
+        ui_print "- $ipkg -> /$rel/$target_name (module overlay)"
+        mkdir -p "$MODPATH/$rel" || abort "- Can't create $MODPATH/$rel"
+        # 先写临时名再 rename：模块更新时旧 APK 可能正被 system_server mmap，
+        # 直接覆盖会 ETXTBSY（Text file busy）；rename 不会碰旧 inode。
+        cp -f "$src" "$MODPATH/$rel/.$target_name.new" || abort "- Copy failed: $rel/$target_name"
+        mv -f "$MODPATH/$rel/.$target_name.new" "$MODPATH/$rel/$target_name" || abort "- Move failed: $rel/$target_name"
+        chmod 755 "$MODPATH/$rel" 2>/dev/null
+    else
+        ui_print "- $ipkg -> $target (bind mount)"
+    fi
+
+    # 统一备份一份到 /data/adb：
+    #   - bind 模式的挂载源；
+    #   - mount 模式挂载失败时 post-fs-data.sh 的兜底源。
+    mkdir -p "$STORE" || abort "- Can't create $STORE"
+    cp -f "$src" "$STORE/.$apk.new" || abort "- Copy failed: $STORE/$apk"
+    mv -f "$STORE/.$apk.new" "$STORE/$apk" || abort "- Move failed: $STORE/$apk"
+    chmod 0644 "$STORE/$apk"
+    # /data 下的文件默认是 adb_data_file 上下文，安装器进程读不到，必须改 system_file
+    chcon u:object_r:system_file:s0 "$STORE/$apk" 2>/dev/null || true
+
+    echo "$ipkg|$apk|$target|$mode" >> "$CONF"
+    found_any=1
+}
+
+# 装完立刻把 APK bind 到原位置（临时 root / late-load 模式：不用等下一次开机）
+apply_binds() {
+    while IFS='|' read -r pkg apk target mode; do
+        case "$pkg" in
+            ''|'#'*) continue ;;
+        esac
+
+        SRC="$STORE/$apk"
+        [ -f "$SRC" ] || continue
+        [ -f "$target" ] || continue
+
+        # 先懒卸载旧挂载：模块更新/重复安装时，旧挂载的源文件已经被新文件替换，
+        # 它的 mount root 会变成 “/deleted”，直接在它上面再 bind 会 ENOENT。
+        # umount -l 只把挂载点从命名空间里摘掉，正在运行的进程（比如安装器自己）
+        # 已经持有的旧 inode 不受影响，随后的 bind 就能干净地接上。
+        umount -l "$target" 2>/dev/null
+
+        if mount --bind "$SRC" "$target" 2>/dev/null; then
+            ui_print "- Mounted: $target"
+        else
+            ui_print "- ! Mount failed: $target"
+        fi
+
+        # 不管挂没挂上，都把旧解析缓存清掉；清完必须软重启才会重新扫描
+        drop_parse_cache "$target"
+    done < "$CONF"
+}
+
+# install.conf 里某个目录是不是当前接管的目标目录
+is_target_dir() {
+    itd_dir="$1"
+    while IFS='|' read -r itd_pkg itd_apk itd_target itd_mode; do
+        case "$itd_pkg" in
+            ''|'#'*) continue ;;
+        esac
+        [ "$(dirname "$itd_target")" = "$itd_dir" ] && return 0
+    done < "$CONF"
+    return 1
+}
+
+# ColorOS 上同一个包名可能有两份（PackageInstaller / OppoPackageInstaller /
+# GooglePackageInstaller），PMS 扫描时目录名靠前的先进，非目标那份会把我们的顶掉
+# （3.7.41 实测踩过）。把非目标的那些目录盖成空目录 + REPLACE。
+# 注意：只对模块树能覆盖的标准分区做得到；/my_product 这种靠 bind 的目录没法 REPLACE。
 hide_duplicates() {
     for base in /system_ext/priv-app /system/priv-app /product/priv-app \
-                /system/product/priv-app /vendor/priv-app; do
-        for name in PackageInstaller OppoPackageInstaller; do
+                /system/product/priv-app /vendor/priv-app /system/vendor/priv-app; do
+        for name in PackageInstaller OppoPackageInstaller GooglePackageInstaller; do
             d="$base/$name"
-            [ "$d" = "$target_dir" ] && continue
             [ -d "$d" ] || continue
+            is_target_dir "$d" && continue
             hrel=$(to_rel "$d")
             mkdir -p "$MODPATH/$hrel" || continue
             REPLACE="$REPLACE /$hrel"
             ui_print "- Hiding duplicate installer: $d"
         done
     done
-}
-
-# /data/app 的更新会盖住模块里的系统 APK，必须清掉。
-# ColorOS 上 `pm uninstall-system-updates` 对默认安装器一律失败（受保护），所以直接删目录。
-uninstall_updates() {
-    ui_print "- Removing installer updates"
-    for pkg in $packages; do
-        pm uninstall-system-updates "$pkg" >/dev/null 2>&1
-        for d in /data/app/*/"$pkg"-* /data/app/"$pkg"-*; do
-            [ -d "$d" ] || continue
-            rm -rf "$d" && ui_print "- Removed update: $d"
-        done
-    done
-}
-
-install_package() {
-    ui_print "- Placing $apk_name"
-    mkdir -p "$MODPATH/$rel" || abort "- Can't create $MODPATH/$rel"
-    cp -f "$MODPATH/files/PackageInstaller.apk" "$MODPATH/$rel/$apk_name" || abort "- Copy failed"
-    chmod 755 "$MODPATH/$rel" 2>/dev/null
-    # 这里**绝对不能**用 REPLACE / .replace：
-    # KernelSU 的 metamodule（mountify）会把 REPLACE 目录做成 overlay opaque 目录，
-    # 而它的 mark_replace() 里有一句 `chmod 644 $1` —— 目录没有 x 位，
-    # 除 root 外谁都进不去（system_server 读 APK 直接 EACCES）：
-    #   PMS: Failed to collect certificates … using APK Signature Scheme v3
-    #   PMS: There must be exactly one installer; found []
-    #   → system_server 自杀 → 开机循环（3.7.43 + mountify 实测踩过）
-    # 我们只是换同名 APK，文件级覆盖就够了，整目录替换纯属多余。
 }
 
 # 从应用里 su 调 apd / ksud / magisk 刷模块时，解出来的文件会继承调用方的 SELinux
@@ -127,86 +267,53 @@ fix_labels() {
     fi
 }
 
-clean_files() {
-    rm -rf "$MODPATH/addon" "$MODPATH/files" 2>/dev/null
-    rm -f "$MODPATH/install.sh" 2>/dev/null
-    # 换掉系统 APK 后资源缓存和 package_cache 必须清，否则系统还在用旧资源
-    rm -rf /data/resource-cache/* /data/system/package_cache/* 2>/dev/null
+# 模块目录里只留本机用得上的那份 APK：files/ 不删，用户能在模块文件夹里
+# 直接看到安装器（bind 源也在这里，/data 那份丢了还能自动恢复）。
+prune_files() {
+    for f in "$MODPATH/files"/*.apk; do
+        [ -f "$f" ] || continue
+        pf_name=$(basename "$f")
+        pf_keep=0
+        while IFS='|' read -r pf_pkg pf_apk pf_target pf_mode; do
+            case "$pf_pkg" in
+                ''|'#'*) continue ;;
+            esac
+            [ "$pf_apk" = "$pf_name" ] && pf_keep=1 && break
+        done < "$CONF"
+        [ "$pf_keep" = "1" ] || rm -f "$f"
+    done
 }
 
-
-# ---- 挂载失败兜底 ----
-# 某些 root 实现（现场：SukiSU LKM + ColorOS 17）**不会**把模块里的 system_ext
-# 挂到 /system_ext，system_server 读到的还是厂商原 APK（PMS 仍报 17.0.1）。
-# 更麻烦的是 KernelSU 系默认对普通应用进程 kernel_umount，就算挂上了也会被摘掉，
-# 应用进程再打开系统路径读到厂商 APK → ClassNotFoundException → 闪退。
-#
-# 两段兜底，都只在「挂载确实没生效」时动作，挂载正常的机器上完全是空转：
-#   1. post-fs-data.sh：把模块 APK 文件级 bind mount 到系统路径，让 PMS 先认出来；
-#   2. service.sh 里追加：系统路径仍是厂商 APK 时，用同一份 APK 补一个 /data/app 更新，
-#      这样应用进程从 /data/app 启动，不受 kernel_umount 影响。
-write_fallbacks() {
-    [ -n "$sys_apk" ] && [ -n "$rel" ] && [ -n "$apk_name" ] || return 0
-
-    cat > "$MODPATH/post-fs-data.sh" <<PFS
-#!/system/bin/sh
-# 自动生成：模块里的 system_ext 没被挂上时，用 bind mount 兜底
-MODDIR=\${0%/*}
-TARGET="$sys_apk"
-# 模块里这份 APK 可能被不同 root 实现挪到 system/ 下或顶层 system_ext/，
-# 按名字找最稳（目录很小，find 开销可忽略）
-SRC=\$(find "\$MODDIR" -type f -name "$apk_name" 2>/dev/null | head -n 1)
-[ -f "\$SRC" ] || exit 0
-[ -f "\$TARGET" ] || exit 0
-a=\$(stat -c %s "\$SRC" 2>/dev/null)
-b=\$(stat -c %s "\$TARGET" 2>/dev/null)
-# 大小一致说明挂载已经生效（就是模块里的文件），不用动
-[ -n "\$a" ] && [ "\$a" = "\$b" ] && exit 0
-mount --bind "\$SRC" "\$TARGET" 2>/dev/null || true
-PFS
-    chmod 755 "$MODPATH/post-fs-data.sh"
-
-    cat >> "$MODPATH/service.sh" <<SVC
-
-# ---- 自动补装 /data/app 更新（SukiSU 等会对普通应用 kernel_umount 的场景）----
-(
-    i=0
-    while [ "\$i" -lt 60 ]; do
-        pm path android >/dev/null 2>&1 && break
-        sleep 2
-        i=\$((i + 1))
-    done
-    MODDIR=\$(cd "\$(dirname "\$0")" 2>/dev/null && pwd)
-    APK=\$(find "\$MODDIR" -type f -name "$apk_name" 2>/dev/null | head -n 1)
-    [ -f "\$APK" ] || exit 0
-    # 已经有 /data/app 更新就不用管
-    case "\$(pm path com.android.packageinstaller 2>/dev/null)" in
-        *"/data/app/"*) exit 0 ;;
-    esac
-    SYS="\$(pm path com.android.packageinstaller 2>/dev/null | sed 's/^package://' | head -n 1)"
-    [ -n "\$SYS" ] && [ -f "\$SYS" ] || exit 0
-    a=\$(stat -c %s "\$APK" 2>/dev/null)
-    b=\$(stat -c %s "\$SYS" 2>/dev/null)
-    # 系统路径已经是模块里的 APK（挂载成功）→ 不用补装
-    [ -n "\$a" ] && [ "\$a" = "\$b" ] && exit 0
-    pm install -r -d "\$APK" >/dev/null 2>&1
-) &
-SVC
-    ui_print "- Fallback scripts written (bind mount + auto update)"
+clean_files() {
+    rm -rf "$MODPATH/addon" 2>/dev/null
+    rm -f "$MODPATH/install.sh" 2>/dev/null
+    prune_files
+    # 换掉系统 APK 后资源缓存和 package_cache 必须清，否则系统还在用旧资源
+    rm -rf /data/resource-cache/* /data/system/package_cache/* 2>/dev/null
 }
 
 run_install() {
     command -v mods_center >/dev/null 2>&1 && mods_center
     check_support
-    uninstall_updates
-    resolve_target
-    install_package
+    mkdir -p "$STORE" || abort "- Can't create $STORE"
+    : > "$CONF"
+
+    install_one "$PKG_AOSP"
+    install_one "$PKG_GOOGLE"
+
+    if [ "$found_any" != "1" ]; then
+        abort "- Can't locate a supported system PackageInstaller (com.android / com.google)"
+    fi
+
+    # 先 bind + 清缓存，再收拾文件；最后提示软重启
+    apply_binds
     hide_duplicates
     fix_labels
-    write_fallbacks
     clean_files
+
     ver=$(grep '^version=' "$MODPATH/module.prop" | cut -d= -f2)
-    ui_print "- PUI Installer $ver installed, reboot to take effect"
+    ui_print "- PUI Installer $ver installed"
+    ui_print "- 临时 root / late-load：请软重启一次（ksud soft-reboot）让系统重新扫描安装器"
 }
 
 run_install

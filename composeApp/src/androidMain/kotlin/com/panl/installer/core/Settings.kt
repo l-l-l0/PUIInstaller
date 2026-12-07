@@ -18,6 +18,9 @@ class Settings private constructor(private val sp: SharedPreferences) {
     /** 安装成功后删除目标 APK 文件。 */
     var deleteApkAfterInstall: Boolean by bool("delete_apk_after_install", false)
 
+    /** 刷入模块后，顺带安装模块包里自带的 APK（LSPosed 那类）。 */
+    var installModuleApks: Boolean by bool("install_module_apks", false)
+
     /** 删除前弹一次确认（防止误删用户唯一的安装包）。 */
     var confirmBeforeDelete: Boolean by bool("confirm_before_delete", true)
 

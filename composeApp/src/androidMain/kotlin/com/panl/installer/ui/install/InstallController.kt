@@ -92,7 +92,11 @@ sealed interface InstallUiState {
         /** 阶段附注，比如检测到的 root 名称、模块 id。 */
         val stageNote: String? = null,
         /** 刷写过程中安装脚本的实时输出（一行一条）。 */
-        val log: List<String> = emptyList()
+        val log: List<String> = emptyList(),
+        /** 是否在刷入成功后，把模块包里自带的 APK 一并装上（如 LSPosed 的管理器）。 */
+        val installApks: Boolean = true,
+        /** 装完的汇总（成功/失败各几个），没装就是 null。 */
+        val apkSummary: String? = null
     ) : InstallUiState
 
     /** 系统把别的应用创建的安装会话丢过来确认。 */
@@ -185,6 +189,13 @@ class InstallController(
             state = InstallUiState.Error(tr("没有拿到安装包", "No APK received"), tr("请从文件管理器重新选择 APK", "Pick the APK again from your file manager"))
             return
         }
+
+        // 排查第三方（小布助手等）传包问题时看这一行：action / 地址 / mime / 多选片段数
+        InstallerLog.record(
+            activity, "OPEN",
+            "intent action=${intent.action} data=${intent.data} type=${intent.type} " +
+                "clip=${intent.clipData?.itemCount ?: 0}"
+        )
 
         if (intent.action == ACTION_CONFIRM_INSTALL) {
             handleConfirmSession(intent)
@@ -413,12 +424,33 @@ class InstallController(
             // 模块 zip：里面是 module.prop 而不是 APK，走模块刷入这条状态。
             // 注意要排除 .apk —— 「APK 即模块」的包根目录也有 module.prop，
             // 直接当模块处理就跳过了「装应用 / 当模块」的选择（3.7.97 第一版就是这么错的）
-            val isApkFile = file.name.endsWith(".apk", true) || file.name.endsWith(".apk.1", true)
+            var isApkFile = file.name.endsWith(".apk", true) || file.name.endsWith(".apk.1", true)
+            // 没有 .apk 后缀不代表不是 APK：小布助手的更新包就是「一串哈希」命名的完整 APK，
+            // 里面 assets/plugin/*.apk 还带着 6 个插件。按后缀判定会把它当成「装着 6 个 APK 的 zip」，
+            // 于是主包被丢掉、插件单独装 → 全部失败（3.8.82 实测）。
+            if (!isApkFile) {
+                val looksLikeApk = withContext(Dispatchers.IO) {
+                    com.panl.installer.core.InnerApk.isApk(file)
+                }
+                if (looksLikeApk) {
+                    // PackageManager 解析不看后缀，但 SessionWriter 写会话时按文件名当文件名用，
+                    // 复制一份带 .apk 的副本更稳妥
+                    val renamed = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val out = File(activity.cacheDir, "staged-${System.currentTimeMillis()}.apk")
+                            file.copyTo(out, overwrite = true)
+                            out
+                        }.getOrElse { file }
+                    }
+                    if (renamed !== file) stagedFile = renamed
+                    isApkFile = true
+                }
+            }
             if (settings.moduleFlashEnabled && !isApkFile) {
                 val module = withContext(Dispatchers.IO) { com.panl.installer.core.ModuleInspector.inspect(file) }
                 if (module != null) {
                     val mode = withContext(Dispatchers.IO) { com.panl.installer.core.ModuleInstaller.detect() }
-                    state = InstallUiState.ModuleConfirm(module, mode)
+                    state = InstallUiState.ModuleConfirm(module, mode, installApks = settings.installModuleApks)
                     return@launch
                 }
             }
@@ -436,7 +468,11 @@ class InstallController(
                     com.panl.installer.core.InnerApk.list(activity, file)
                 }
                 if (inners.size >= 2) {
-                    InstallerLog.record(activity, "OPEN", "压缩包里有 ${inners.size} 个可装项，转批量")
+                    InstallerLog.record(
+                        activity, "OPEN",
+                        "压缩包里有 ${inners.size} 个可装项，转批量：" +
+                            inners.take(10).joinToString { "${it.name}(${it.length() / 1024}KB)" }
+                    )
                     inners.firstOrNull()?.parentFile?.let { batchDirs += it }
                     val items = inners.map { inspectStaged(it, it.name) }
                     state = InstallUiState.Batch(items, BatchPhase.Ready)
@@ -526,6 +562,12 @@ class InstallController(
         load(uri)
     }
 
+    /** 模块确认页里那个「一并安装自带 APK」开关。 */
+    fun setInstallEmbeddedApks(enabled: Boolean) {
+        val st = state as? InstallUiState.ModuleConfirm ?: return
+        state = st.copy(installApks = enabled)
+    }
+
     /**
      * 刷入当前模块：**就在当前页面**跑，安装脚本的输出实时往 [InstallUiState.ModuleConfirm.log] 里追加。
      *
@@ -582,6 +624,77 @@ class InstallController(
                     )
                 )
             }
+
+            // 刷入成功且用户勾了「一并安装」：把包里自带的 APK 装掉
+            val cur = state as? InstallUiState.ModuleConfirm
+            if (result.ok && cur != null && cur.installApks && cur.module.apks.isNotEmpty()) {
+                val summary = installEmbeddedApks(cur)
+                (state as? InstallUiState.ModuleConfirm)?.let {
+                    state = it.copy(apkSummary = summary, log = appendLog(it.log, "- $summary"))
+                }
+            }
+        }
+    }
+
+    /**
+     * 把模块包里自带的 APK 装掉（LSPosed 这类会把管理器打进包里）。
+     *
+     * 解包到 cache 再用和批量安装同一套会话流程装，返回一句中文汇总给界面显示。
+     * 解包失败（zstd 条目）/ 解析失败 / 安装失败都记在汇总里，不抛异常。
+     */
+    private suspend fun installEmbeddedApks(st: InstallUiState.ModuleConfirm): String {
+        val dir = java.io.File(activity.cacheDir, "module_apks").apply { mkdirs() }
+        val entries = com.panl.installer.core.ZipLite.entries(st.module.file).orEmpty()
+        val ok = mutableListOf<String>()
+        val bad = mutableListOf<String>()
+
+        st.module.apks.forEach { name ->
+            val entry = entries.firstOrNull { it.name == name } ?: return@forEach
+            val out = java.io.File(dir, java.io.File(name).name)
+            if (!com.panl.installer.core.ZipLite.extract(st.module.file, entry, out)) {
+                bad += out.name
+                return@forEach
+            }
+            val info = com.panl.installer.core.ApkInspector.inspect(activity, out)
+            if (info == null) {
+                bad += out.name
+                return@forEach
+            }
+            InstallEngine.Bus.outcome = null
+            val sessionId = InstallEngine.install(
+                context = activity,
+                apk = info.file,
+                packageName = info.packageName,
+                allowDowngrade = true,
+                safeMode = settings.safeMode,
+                splits = info.pickedSplits()
+            ) { }
+            if (sessionId == -1) {
+                bad += info.label.ifBlank { out.name }
+                return@forEach
+            }
+            val outcome = withTimeoutOrNull(180_000) {
+                snapshotFlow { InstallEngine.Bus.outcome }.filterNotNull().first()
+            }
+            if (outcome?.success == true) ok += info.label.ifBlank { out.name }
+            else bad += info.label.ifBlank { out.name }
+            com.panl.installer.core.InstallerLog.record(
+                activity, "MODULE",
+                "模块内置 APK ${info.packageName} -> ${outcome?.success == true}"
+            )
+        }
+
+        // 清掉解出来的临时文件（装完就不需要了）
+        runCatching { dir.listFiles()?.forEach { it.delete() } }
+
+        return when {
+            ok.isEmpty() && bad.isEmpty() -> tr("模块内没有可安装的 APK", "No installable APK inside")
+            bad.isEmpty() -> tr("已一并安装：${ok.joinToString("、")}", "Also installed: ${ok.joinToString(", ")}")
+            ok.isEmpty() -> tr("内置 APK 安装失败：${bad.joinToString("、")}", "Embedded APK failed: ${bad.joinToString(", ")}")
+            else -> tr(
+                "已安装 ${ok.size} 个：${ok.joinToString("、")}；失败 ${bad.size} 个",
+                "Installed ${ok.size}: ${ok.joinToString(", ")}; ${bad.size} failed"
+            )
         }
     }
 
@@ -1221,7 +1334,9 @@ class InstallController(
     ): BatchItem {
         // .apk 不算模块 zip：它可能自带 module.prop（「APK 即模块」），那就得先按 APK 解析，
         // 再让用户选装应用还是当模块刷
-        val isApkFile = file.name.endsWith(".apk", true) || file.name.endsWith(".apk.1", true)
+        // 和单个打开同一套判定：没有 .apk 后缀也可能是完整 APK（看根目录有没有 AndroidManifest.xml）
+        val isApkFile = file.name.endsWith(".apk", true) || file.name.endsWith(".apk.1", true) ||
+            withContext(Dispatchers.IO) { com.panl.installer.core.InnerApk.isApk(file) }
         if (settings.moduleFlashEnabled && !isApkFile) {
             val module = withContext(Dispatchers.IO) { com.panl.installer.core.ModuleInspector.inspect(file) }
             if (module != null) return BatchItem(uri, name, BatchKind.Module, module = module)
@@ -1249,6 +1364,17 @@ class InstallController(
             )
         return if (info == null) {
             BatchItem(uri, name, BatchKind.Unknown, note = tr("不是有效的安装包", "Not a valid APK"))
+        } else if (info.isSplit) {
+            // 分片（split）不能单独装：manifest 里没有 <application>，PMS 会 INSTALL_FAILED_INVALID_APK。
+            // 小布助手的更新包就是一堆 Qigsaw 插件分片，以前这里显示「不是有效的安装包」，误导性很强。
+            val hostLabel = info.installed?.label ?: info.packageName
+            BatchItem(
+                uri, name, BatchKind.Unknown,
+                note = tr(
+                    "$hostLabel 的分片，需与主包一起安装",
+                    "Split of $hostLabel — must be installed together with its base"
+                )
+            )
         } else {
             // 内嵌模块（拆分包不查，分片里不会带模块信息）
             val embedded =
@@ -1394,7 +1520,7 @@ class InstallController(
             val mode = withContext(Dispatchers.IO) {
                 com.panl.installer.core.ModuleInstaller.detect()
             }
-            state = InstallUiState.ModuleConfirm(module, mode)
+            state = InstallUiState.ModuleConfirm(module, mode, installApks = settings.installModuleApks)
         }
     }
 

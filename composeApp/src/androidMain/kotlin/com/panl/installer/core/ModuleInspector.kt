@@ -14,6 +14,20 @@ data class ModuleInfo(
     val author: String,
     val description: String,
     /**
+     * 模块包里自带的 APK（LSPosed 这类会把管理器 APK 一起打进来）。
+     * 只记名字，刷完由界面提示用户是否一并安装。
+     */
+    val apks: List<String> = emptyList(),
+
+    /**
+     * 包内 APK 是否都能自己解出来。
+     *
+     * LSPosed 这类把 APK 压成 **zstd（method 95）**，Android 侧没有可用的 zstd 解压，
+     * 只能提示用户去 root 管理器里装 —— 否则「一并安装」会静默失败。
+     */
+    val apksExtractable: Boolean = true,
+
+    /**
      * 刷入时要按键（音量上/下、电源）才会有反应。
      *
      * 这类模块的 customize.sh 会调 `chooseport` / 直接读 `getevent`，
@@ -59,6 +73,8 @@ object ModuleInspector {
                 version = "",
                 author = "",
                 description = "",
+                apks = apkEntries(entries),
+                apksExtractable = apkEntriesExtractable(entries),
                 metaUnreadable = true
             )
         }
@@ -74,9 +90,26 @@ object ModuleInspector {
             version = props["version"].orEmpty(),
             author = props["author"].orEmpty(),
             description = props["description"].orEmpty(),
+            apks = apkEntries(entries),
+            apksExtractable = apkEntriesExtractable(entries),
             needsKeyInput = scriptsNeedKeyInput(file, entries)
         )
     }
+
+    private fun apkEntriesExtractable(entries: List<ZipLite.Entry>): Boolean =
+        entries
+            .filter { it.name.endsWith(".apk", ignoreCase = true) && it.size > 1024 }
+            .all { it.readable }
+
+    /** 模块包里带的 .apk（跳过极小的占位条目）。 */
+    private fun apkEntries(entries: List<ZipLite.Entry>): List<String> =
+        entries
+            .filter {
+                it.name.endsWith(".apk", ignoreCase = true) &&
+                    !it.name.endsWith("/") &&
+                    it.size > 1024
+            }
+            .map { it.name }
 
     /** 出现这些字样就说明脚本在等按键（Magisk 的 chooseport 走 getevent，KSU 的菜单同理）。 */
     private val KEY_INPUT_HINTS = listOf(

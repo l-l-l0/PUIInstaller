@@ -82,7 +82,8 @@
 </header>
 
 <div class="card">
-  <div class="row"><span class="k">安装器本体</span><span class="v" id="appState">检查中…</span></div>
+  <div class="row"><span class="k">AOSP 包名</span><span class="v" id="stateAosp">检查中…</span></div>
+  <div class="row"><span class="k">Google 包名</span><span class="v" id="stateGoogle">检查中…</span></div>
   <div class="row"><span class="k">安装器版本</span><span class="v" id="appVersion">—</span></div>
   <div class="row"><span class="k">当前系统安装器</span><span class="v" id="isDefault">—</span></div>
 </div>
@@ -92,15 +93,20 @@
 
 <div class="hint">
   模块卡片上的 ▶ 也会直接打开安装器<br>
+  两个包名谁在系统里就接管谁：com.android.packageinstaller / com.google.android.packageinstaller<br>
   页面由 KernelSU WebUI 提供，需要管理器支持
 </div>
 <pre id="log" hidden></pre>
 
 <script>
 (function () {
-  const PKG = 'com.android.packageinstaller';
-  const MAIN = PKG + '/com.panl.installer.ui.MainActivity';
+  // 模块可能接管两套包名里的任意一套/两套，按这个顺序找第一个装着的
+  const PKGS = ['com.google.android.packageinstaller', 'com.android.packageinstaller'];
+  const MAIN_CLASS = 'com.panl.installer.ui.MainActivity';
+  const ALIAS_CLASS = 'com.panl.installer.ui.LauncherAlias';
   const MOD_ID = 'PUIAOSPPackageInstall';
+
+  let activePkg = null;
 
   const $ = (id) => document.getElementById(id);
   const logEl = $('log');
@@ -177,6 +183,11 @@
     }
   }
 
+  function setState(el, installed) {
+    el.textContent = installed ? '已安装' : '未安装';
+    el.className = 'v ' + (installed ? 'ok' : 'warn');
+  }
+
   async function refresh() {
     // 模块自己的版本
     try {
@@ -188,50 +199,61 @@
       log('exec 失败：' + (e && e.message ? e.message : e) + '\n' + apiHint());
     }
 
-    // 安装器本体是否装了
-    try {
-      const r = await exec(`pm path ${PKG}`);
-      const installed = (r.stdout || '').includes('package:');
-      $('appState').textContent = installed ? '已安装' : '未安装';
-      $('appState').className = 'v ' + (installed ? 'ok' : 'warn');
-      if (!installed) {
-        $('appVersion').textContent = '—';
-        $('isDefault').textContent = '—';
-        return;
+    activePkg = null;
+
+    // 每个包名单独检查
+    for (const [pkg, elId] of [[PKGS[0], 'stateGoogle'], [PKGS[1], 'stateAosp']]) {
+      const el = $(elId);
+      try {
+        const r = await exec(`pm path ${pkg}`);
+        const installed = (r.stdout || '').includes('package:');
+        setState(el, installed);
+        if (installed && !activePkg) activePkg = pkg;
+      } catch (e) {
+        el.textContent = '读取失败';
+        el.className = 'v warn';
+        log('exec 失败：' + (e && e.message ? e.message : e) + '\n' + apiHint());
       }
-    } catch (e) {
-      $('appState').textContent = '读取失败';
-      $('appState').className = 'v warn';
-      log('exec 失败：' + (e && e.message ? e.message : e) + '\n' + apiHint());
+    }
+
+    if (!activePkg) {
+      $('appVersion').textContent = '—';
+      $('isDefault').textContent = '—';
       return;
     }
 
     // 版本号
     try {
-      const r = await exec(`dumpsys package ${PKG} | grep -m1 versionName`);
+      const r = await exec(`dumpsys package ${activePkg} | grep -m1 versionName`);
       const m = (r.stdout || '').match(/versionName=(\S+)/);
       $('appVersion').textContent = m ? m[1] : '未知';
     } catch (e) { /* 忽略 */ }
 
-    // 是否就是系统安装器（模块生效后会变成自己）
+    // 点 apk 时解析到的是哪个安装器（必须带 CATEGORY_DEFAULT，否则会解析到系统选择器）
     try {
-      const r = await exec(`cmd package resolve-activity --brief -a android.intent.action.VIEW -d file:///sdcard/x.apk -t application/vnd.android.package-archive`);
+      const r = await exec(`cmd package resolve-activity --brief -a android.intent.action.VIEW -c android.intent.category.DEFAULT -d file:///sdcard/x.apk -t application/vnd.android.package-archive`);
       const out = (r.stdout || '').trim();
-      const isSelf = out.includes(PKG);
-      $('isDefault').textContent = isSelf ? '是（本应用）' : '否';
-      $('isDefault').className = 'v ' + (isSelf ? 'ok' : 'warn');
+      const self = PKGS.find((p) => out.includes(p));
+      $('isDefault').textContent = self ? self : '否';
+      $('isDefault').className = 'v ' + (self ? 'ok' : 'warn');
     } catch (e) { /* 忽略 */ }
   }
 
   $('openApp').addEventListener('click', async () => {
-    try {
-      const r = await exec(`am start -n ${MAIN}`);
-      if ((r.errno || 0) !== 0) {
-        await exec(`am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${PKG}/com.panl.installer.ui.LauncherAlias`);
+    const targets = activePkg ? [activePkg] : PKGS;
+    for (const pkg of targets) {
+      try {
+        let r = await exec(`am start -n ${pkg}/${MAIN_CLASS}`);
+        if ((r.errno || 0) !== 0) {
+          r = await exec(`am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${pkg}/${ALIAS_CLASS}`);
+        }
+        if ((r.errno || 0) === 0) {
+          if (window.ksu && typeof window.ksu.toast === 'function') window.ksu.toast('已打开 PUI 安装器');
+          return;
+        }
+      } catch (e) {
+        log('打开失败：' + (e.message || e));
       }
-      if (window.ksu && typeof window.ksu.toast === 'function') window.ksu.toast('已打开 PUI 安装器');
-    } catch (e) {
-      log('打开失败：' + (e.message || e));
     }
   });
 

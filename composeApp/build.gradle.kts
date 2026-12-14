@@ -63,9 +63,10 @@ android {
         // versionCode 每次迭代 **+10**（3.7.72 起：109000001 → 109000011 → …；更早是 +1000000），
         // 且必须 ≥ 系统预装的版本，否则 PMS 会拒绝覆盖安装
         // （System app cannot be downgraded to older than its preloaded version）。
-        // 上游 3.8.83（109001111）之上 +1 patch / +10 code，保证能覆盖上游的包
-        versionCode = 109001131
-        versionName = "3.8.85"
+        // 上游 3.8.84（109001121）之上再抬一档，保证能覆盖上游的包，
+        // 也避开与上游 3.8.84 撞号（本分支此前已用到 3.8.85 / 109001131）
+        versionCode = 109001141
+        versionName = "3.8.86"
     }
 
     compileOptions {

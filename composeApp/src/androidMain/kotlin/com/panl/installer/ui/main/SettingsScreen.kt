@@ -330,12 +330,12 @@ fun SettingsScreen(topPad: Dp) {
                     icon = null,
                     iconPainter = painterResource(R.drawable.ic_code_1),
                     title = tr("GitHub 项目", "GitHub project"),
-                    subtitle = "sakurakingfifth-debug/PUIInstaller",
+                    subtitle = "l-l-l0/PUIInstaller",
                     showDivider = true,
                     showChevron = true,
                     onClick = {
                         tick()
-                        runCatching { uriHandler.openUri("https://github.com/sakurakingfifth-debug/PUIInstaller") }
+                        runCatching { uriHandler.openUri("https://github.com/l-l-l0/PUIInstaller") }
                     }
                 )
                 // 检查更新：跳独立 OTA 页面（渐进式检查、更新日志都在那边）

@@ -382,7 +382,7 @@ private fun UpdateScreen(onClose: () -> Unit) {
                 painter = R.drawable.ic_code_1,
                 filled = false,
                 onClick = {
-                    runCatching { uriHandler.openUri("https://github.com/sakurakingfifth-debug/PUIInstaller") }
+                    runCatching { uriHandler.openUri("https://github.com/l-l-l0/PUIInstaller") }
                 }
             )
         }

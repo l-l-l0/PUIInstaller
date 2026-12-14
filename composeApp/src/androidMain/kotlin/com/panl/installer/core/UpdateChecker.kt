@@ -17,7 +17,7 @@ import java.net.URL
  */
 object UpdateChecker {
 
-    private const val OWNER = "sakurakingfifth-debug"
+    private const val OWNER = "l-l-l0"
     private const val REPO = "PUIInstaller"
 
     private const val API = "https://api.github.com/repos/$OWNER/$REPO/releases/latest"

@@ -11,6 +11,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.lifecycleScope
 import com.panl.installer.R
+import com.panl.installer.adb.AdbRequest
+import com.panl.installer.adb.AdbStage
+import com.panl.installer.adb.rejectAdb
 import com.panl.installer.core.ApkDownloader
 import com.panl.installer.core.ApkInspector
 import com.panl.installer.core.ApkStaging
@@ -58,6 +61,7 @@ private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immedia
 class InstallActivity : SeamlessActivity() {
 
     private lateinit var controller: InstallController
+    private var adbRequest: AdbRequest? = null
 
     // 「浮窗+通知」也是浮窗，只是点安装之后交给服务
     private val sheetStyle: Boolean
@@ -71,6 +75,7 @@ class InstallActivity : SeamlessActivity() {
         get() = Settings.get(this).installStyle == STYLE_SHEET_LIVE
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        adbRequest = AdbRequest.fromIntent(this, intent)
         // 模块 zip 在实时通知模式下没有界面，但刷模块必须人工确认，所以 .zip 一律走浮窗。
         // 分享过来的可能是 content://，path 段里没有文件名，得问 provider 要显示名。
         val incomingUri = intent?.data ?: intent?.sharedStream()
@@ -102,6 +107,11 @@ class InstallActivity : SeamlessActivity() {
             // 分享文件来的是 EXTRA_STREAM，不一定是 intent.data
             val uri = intent?.data ?: intent?.sharedStream()
             val auto = intent?.getBooleanExtra(Notifications.EXTRA_LIVE_AUTO_START, false) == true
+            val adb = adbRequest
+            if (adb != null) {
+                startAdbLive(adb, auto)
+                return
+            }
             // 「分享链接」：浏览器分享过来的是文本，不是文件，得先自己下载
             val sharedUrl = if (intent?.action == Intent.ACTION_SEND) {
                 ApkDownloader.extractUrl(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
@@ -178,7 +188,7 @@ class InstallActivity : SeamlessActivity() {
         }
 
 
-        controller = InstallController(this, handOffToLive = handOffStyle)
+        controller = InstallController(this, handOffToLive = handOffStyle, adbRequest = adbRequest)
         // 全屏样式下，双模块选择窗打开期间把窗口临时改成「透明 + 背景模糊」，
         // 让选择窗背后能看见上一个界面（和浮窗样式一致），而不是一片纯色。
         if (!sheet) observeHybridSeeThrough()
@@ -196,6 +206,53 @@ class InstallActivity : SeamlessActivity() {
             }
         }
         controller.handleIntent(intent)
+    }
+
+    /** 实时通知样式下，ADB 暂存包也先交给官方服务，由服务显示确认提示或按用户设置自动安装。 */
+    private fun startAdbLive(request: AdbRequest, auto: Boolean) {
+        appScope.launch {
+            val info = withContext(Dispatchers.IO) {
+                runCatching {
+                    val snapshot = AdbStage.restore(applicationContext, request)
+                    val raw = ApkInspector.inspect(applicationContext, snapshot.base)
+                        ?: error(tr("无法解析安装包", "Can't parse this APK"))
+                    raw.copy(
+                        sourcePackage = "com.android.shell",
+                        splits = snapshot.files.drop(1),
+                        selectedSplits = snapshot.files.drop(1).map { it.absolutePath }.toSet()
+                    )
+                }.getOrNull()
+            }
+            if (info == null) {
+                withContext(Dispatchers.IO) {
+                    rejectAdb(applicationContext, request.id, request.packageName)
+                    AdbStage.cleanup(applicationContext, request)
+                }
+                Notifications.cancelProgress(this@InstallActivity)
+                Notifications.post(
+                    this@InstallActivity,
+                    tr("读取 ADB 安装包失败", "Failed to read the ADB package"),
+                    request.packageName
+                )
+                runCatching { finish() }
+                return@launch
+            }
+            val settings = Settings.get(this@InstallActivity)
+            if ((auto || settings.autoInstallLive) && settings.biometricBeforeInstall) {
+                BiometricInstallActivity.start(
+                    this@InstallActivity,
+                    info.file,
+                    info.label,
+                    info.packageName,
+                    null,
+                    info.splits,
+                    request
+                )
+            } else {
+                LiveInstallService.start(this@InstallActivity, info, null, auto, request)
+            }
+            runCatching { finish() }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

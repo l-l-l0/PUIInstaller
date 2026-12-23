@@ -88,11 +88,12 @@ resolve_target() {
         esac
         for d in $dirs; do
             [ -d "$d" ] || continue
-            f=$(ls "$d"/*.apk 2>/dev/null | head -n 1)
-            if [ -n "$f" ]; then
+            # 旧版可能留下同名 .apk 目录，不能把 ls 输出的目录内容当作绝对路径。
+            for f in "$d"/*.apk; do
+                [ -f "$f" ] || continue
                 sys_apk=$f
-                break
-            fi
+                break 2
+            done
         done
     fi
 
@@ -133,14 +134,20 @@ resolve_mode() {
     esac
 }
 
-# PMS 会把系统 APK 的解析结果缓存在 /data/system/package_cache/<hash>/<APK 名>-<flags>-<hash>。
+# PMS 会把系统 APK 的解析结果缓存在 /data/system/package_cache/<hash>/<前缀>-<flags>-<hash>。
+# 前缀可能是 APK 目录名（PackageInstaller-...），也可能是真实包名
+# （Google 变体是 com.google.android.packageinstaller-...），两种都要清。
 # 这个缓存按「APK 路径」命中，不比较文件大小/时间 —— 覆盖了系统 APK 之后不清它，
 # 软重启后 PMS 还是拿旧解析（实测：版本号仍显示厂商的 37，组件也还是原厂的）。
 drop_parse_cache() {
     dpc_target="$1"
+    dpc_pkg="$2"
     dpc_name=$(basename "$dpc_target")
     dpc_base="${dpc_name%.apk}"
-    rm -f /data/system/package_cache/*/"$dpc_base"-* 2>/dev/null
+    for dpc_prefix in "$dpc_base" "$dpc_pkg"; do
+        [ -n "$dpc_prefix" ] || continue
+        rm -f /data/system/package_cache/*/"$dpc_prefix"-* 2>/dev/null
+    done
 }
 
 # 处理一个包名：找目标 → 放模块树 / 拷到 STORE → 写 install.conf
@@ -163,15 +170,19 @@ install_one() {
     target_dir=$(dirname "$target")
     target_name=$(basename "$target")
 
-    resolve_mode "$target"
+    # rel 只表示父目录；下面写入模块树时才拼接一次 APK 文件名。
+    resolve_mode "$target_dir"
 
     if [ "$mode" = "mount" ]; then
         ui_print "- $ipkg -> /$rel/$target_name (module overlay)"
         mkdir -p "$MODPATH/$rel" || abort "- Can't create $MODPATH/$rel"
+        # mv 遇到旧版残留的同名目录会把文件移到里面，不能继续安装。
+        [ ! -d "$MODPATH/$rel/$target_name" ] || abort "- Stale APK directory: $rel/$target_name. Remove the old module and reinstall."
         # 先写临时名再 rename：模块更新时旧 APK 可能正被 system_server mmap，
         # 直接覆盖会 ETXTBSY（Text file busy）；rename 不会碰旧 inode。
         cp -f "$src" "$MODPATH/$rel/.$target_name.new" || abort "- Copy failed: $rel/$target_name"
         mv -f "$MODPATH/$rel/.$target_name.new" "$MODPATH/$rel/$target_name" || abort "- Move failed: $rel/$target_name"
+        [ -f "$MODPATH/$rel/$target_name" ] && [ -s "$MODPATH/$rel/$target_name" ] || abort "- Invalid overlay APK: $rel/$target_name"
         chmod 755 "$MODPATH/$rel" 2>/dev/null
     else
         ui_print "- $ipkg -> $target (bind mount)"
@@ -215,7 +226,7 @@ apply_binds() {
         fi
 
         # 不管挂没挂上，都把旧解析缓存清掉；清完必须软重启才会重新扫描
-        drop_parse_cache "$target"
+        drop_parse_cache "$target" "$pkg"
     done < "$CONF"
 }
 
@@ -288,8 +299,7 @@ clean_files() {
     rm -rf "$MODPATH/addon" 2>/dev/null
     rm -f "$MODPATH/install.sh" 2>/dev/null
     prune_files
-    # 换掉系统 APK 后资源缓存和 package_cache 必须清，否则系统还在用旧资源
-    rm -rf /data/resource-cache/* /data/system/package_cache/* 2>/dev/null
+    # apply_binds 已按目标清理安装器解析缓存，保留其他应用的缓存。
 }
 
 run_install() {

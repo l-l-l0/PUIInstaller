@@ -583,6 +583,7 @@ fun InfoChip(text: String, tone: InfoChipTone = InfoChipTone.Neutral) {
         style = MaterialTheme.typography.labelMedium,
         color = fg,
         maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         modifier = Modifier
             .clip(CircleShape)
             .background(bg)
@@ -604,7 +605,7 @@ fun InstallInfoChips(
     showApi: Boolean = false,
     /** 胶囊多于 3 个时拆成两行均分，避免一行挤满、贴到两边。 */
     twoRows: Boolean = false,
-    /** 显示「安装来源」胶囊（发起安装的应用包名），由设置里的开关控制。 */
+    /** 显示「安装来源」胶囊（应用名（包名）），由设置里的开关控制。 */
     showSource: Boolean = false
 ) {
     val chips = buildList {
@@ -625,9 +626,14 @@ fun InstallInfoChips(
         if (info.isXposedModule) {
             add(tr("LSP 模块", "LSP module") to InfoChipTone.Neutral)
         }
-        // 安装来源：显示发起安装的应用包名（如 com.android.vending），开关在「来源预设」页
+        // 安装来源：显示「应用名（包名）」（如 Via（mark.via）），开关在「来源预设」页。
+        // 取不到应用名（未安装 / shell 等）、或应用名与包名相同时只显示包名。
         if (showSource) {
-            info.sourcePackage?.let { add(it to InfoChipTone.Neutral) }
+            info.sourcePackage?.let { pkg ->
+                val label = info.sourceLabel?.trim()
+                val text = if (!label.isNullOrEmpty() && label != pkg) "$label（$pkg）" else pkg
+                add(text to InfoChipTone.Neutral)
+            }
         }
         // 只在国内库全按 16 KB 对齐时显示；纯 Java 应用（没有 .so）不显示
         if (info.supports16K == true) {

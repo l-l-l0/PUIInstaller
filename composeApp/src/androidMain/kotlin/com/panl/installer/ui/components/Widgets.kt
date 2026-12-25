@@ -626,6 +626,10 @@ fun InstallInfoChips(
         if (info.isXposedModule) {
             add(tr("LSP 模块", "LSP module") to InfoChipTone.Neutral)
         }
+        // android:testOnly="true" 的调试包：普通安装器会被系统拒，这里明确标出来
+        if (info.isTestOnly) {
+            add(tr("testOnly 测试包", "testOnly build") to InfoChipTone.Warning)
+        }
         // 安装来源：显示「应用名（包名）」（如 Via（mark.via）），开关在「来源预设」页。
         // 取不到应用名（未安装 / shell 等）、或应用名与包名相同时只显示包名。
         if (showSource) {

@@ -44,4 +44,21 @@ ADB 输入是系统托管的暂存文件，不是用户选择的本地安装包�
 
 ---
 
+**testOnly 测试包安装**
+
+`AndroidManifest.xml` 里 `android:testOnly="true"` 的包会被系统按 `INSTALL_FAILED_TEST_ONLY` 拒绝，
+本安装器从三层放行：
+
+- **会话标志**：写 `SessionParams` 时补 `INSTALL_ALLOW_TEST`（安全模式也只对真正的 testOnly 包补）；
+- **签名权限**：清单声明 `android.permission.INSTALL_TEST_ONLY_PACKAGE`（Android 15+ 建会话时
+  没有该权限会被 PMS 清掉 `INSTALL_ALLOW_TEST`）；替换系统安装器后沿用原安装器签名即可获得；
+- **兜底**：结果收到 `INSTALL_FAILED_TEST_ONLY` 时用 ROOT 执行 `pm install -r -d -t`（分片走
+  `pm install-multiple`）；外部会话转交安装的 `pm install` 路径也带 `-t`；
+- **核心破解**：`corepatch` 新增 `TestOnlyHook`，在本安装器发起的安装请求上补
+  `INSTALL_ALLOW_TEST`，核心破解页有「允许安装 testOnly 测试包」总开关可全局放行。
+
+安装页会为 testOnly 包显示「testOnly 测试包」胶囊。
+
+---
+
 天伞桜
